@@ -8,7 +8,7 @@ This mod fixes the notorious ghost bullet bug and Instinct issues on contracts w
 
 Note that on IOI's official servers, contracts with hundreds of targets can still crash when the contract ends. That crash happens in the game itself, and this mod neither causes nor fixes it.
 
-**Requires ZHMModSDK.** Last tested on version 3.280.
+**Requires ZHMModSDK.** Last tested on version 3.300.0.
 
 Also on [Nexus Mods](https://www.nexusmods.com/hitman3/mods/1468).
 

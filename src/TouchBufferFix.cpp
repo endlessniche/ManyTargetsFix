@@ -41,18 +41,22 @@ namespace TouchBufferFix {
         constexpr uint32_t c_MaxTouchCapacity = 65536;
 
         using ExecuteFn = void(*)(void*);
+        using ReleaseFn = void(*)(void*);
         using GetUserMemoryFn = const uint8_t*(*)(void*);
         using SetUserMemoryFn = void(*)(void*, const uint8_t*);
 
         struct TouchBuffer {
             uintptr_t GameBuffer = 0;
             std::unique_ptr<uint8_t[]> Ours;
+            uint32_t Capacity = 0;
+            uint32_t Executing = 0;
             bool Installed = false;
         };
 
         std::mutex g_Mutex;
         void** g_VTable = nullptr;
         void* g_OriginalExecute = nullptr;
+        void* g_OriginalRelease = nullptr;
         void* g_Original[c_SlotCount] {};
         std::atomic<bool> g_Enabled = false;
         std::atomic<int32_t> g_Calls = 0;
@@ -135,44 +139,83 @@ namespace TouchBufferFix {
             return true;
         }
 
-        void ApplyFix(void* p_Batch) {
+        uintptr_t WantedBuffer(TouchBuffer& p_Buffer, uintptr_t p_Current, uint32_t p_Capacity) {
+            const auto s_Ours = reinterpret_cast<uintptr_t>(p_Buffer.Ours.get());
+
+            if (p_Current != s_Ours || !p_Buffer.Ours) {
+                p_Buffer.GameBuffer = p_Current;
+            }
+
+            p_Buffer.Installed = false;
+
+            if (!g_Enabled || p_Current == 0 || p_Capacity == 0 || p_Capacity > c_MaxTouchCapacity) {
+                return p_Buffer.GameBuffer;
+            }
+
+            if (p_Buffer.Capacity < p_Capacity) {
+                if (p_Current == s_Ours && p_Buffer.Ours) {
+                    return p_Buffer.GameBuffer;
+                }
+
+                p_Buffer.Ours = std::make_unique<uint8_t[]>(static_cast<size_t>(p_Capacity) * c_RaycastHitSize);
+                p_Buffer.Capacity = p_Capacity;
+            }
+
+            p_Buffer.Installed = true;
+            return reinterpret_cast<uintptr_t>(p_Buffer.Ours.get());
+        }
+
+        void BeginExecute(void* p_Batch) {
             const uint8_t* s_Memory = reinterpret_cast<GetUserMemoryFn>(g_Original[c_SlotGetUserMemory])(p_Batch);
             uint8_t s_Copy[c_QueryMemorySize];
             memcpy(s_Copy, s_Memory, sizeof(s_Copy));
 
             const auto s_Current = GameCode::Read<uintptr_t>(s_Copy + c_RaycastTouchBufferOffset);
             const auto s_Capacity = GameCode::Read<uint32_t>(s_Copy + c_RaycastTouchCapacityOffset);
-
-            if (s_Current == 0 || s_Capacity == 0 || s_Capacity > c_MaxTouchCapacity) {
-                return;
-            }
-
-            const bool s_Enabled = g_Enabled;
             uintptr_t s_Wanted;
 
             {
                 std::scoped_lock s_Lock(g_Mutex);
                 TouchBuffer& s_Buffer = g_Buffers[reinterpret_cast<uintptr_t>(p_Batch)];
-
-                if (!s_Buffer.Ours) {
-                    s_Buffer.GameBuffer = s_Current;
-                    s_Buffer.Ours = std::make_unique<uint8_t[]>(static_cast<size_t>(s_Capacity) * c_RaycastHitSize);
-                }
-
-                s_Wanted = s_Enabled ? reinterpret_cast<uintptr_t>(s_Buffer.Ours.get()) : s_Buffer.GameBuffer;
-                s_Buffer.Installed = s_Enabled;
+                ++s_Buffer.Executing;
+                s_Wanted = WantedBuffer(s_Buffer, s_Current, s_Capacity);
             }
 
-            if (s_Current != s_Wanted) {
+            if (s_Wanted != 0 && s_Current != s_Wanted) {
                 memcpy(s_Copy + c_RaycastTouchBufferOffset, &s_Wanted, sizeof(s_Wanted));
                 reinterpret_cast<SetUserMemoryFn>(g_Original[c_SlotSetUserMemory])(p_Batch, s_Copy);
             }
         }
 
+        void EndExecute(void* p_Batch) {
+            std::scoped_lock s_Lock(g_Mutex);
+
+            if (const auto s_It = g_Buffers.find(reinterpret_cast<uintptr_t>(p_Batch));
+                s_It != g_Buffers.end() && s_It->second.Executing > 0) {
+                --s_It->second.Executing;
+            }
+        }
+
         void Detour_Execute(void* p_Batch) {
             GameCode::CallGuard s_Guard(g_Calls);
-            ApplyFix(p_Batch);
+            BeginExecute(p_Batch);
             reinterpret_cast<ExecuteFn>(g_OriginalExecute)(p_Batch);
+            EndExecute(p_Batch);
+        }
+
+        void Detour_Release(void* p_Batch) {
+            GameCode::CallGuard s_Guard(g_Calls);
+            std::unique_ptr<uint8_t[]> s_Freed;
+            std::scoped_lock s_Lock(g_Mutex);
+            const auto s_It = g_Buffers.find(reinterpret_cast<uintptr_t>(p_Batch));
+            const bool s_Running = s_It != g_Buffers.end() && s_It->second.Executing > 0;
+
+            reinterpret_cast<ReleaseFn>(g_OriginalRelease)(p_Batch);
+
+            if (s_It != g_Buffers.end() && !s_Running) {
+                s_Freed = std::move(s_It->second.Ours);
+                g_Buffers.erase(s_It);
+            }
         }
     }
 
@@ -198,9 +241,16 @@ namespace TouchBufferFix {
 
         std::copy_n(s_VTable, c_SlotCount, g_Original);
         g_OriginalExecute = s_VTable[c_SlotExecute];
+        g_OriginalRelease = s_VTable[c_SlotRelease];
+
+        if (!WriteSlot(s_VTable, c_SlotRelease, reinterpret_cast<void*>(&Detour_Release))) {
+            return std::format("Could not patch PhysX's batch release (error {}).", GetLastError());
+        }
 
         if (!WriteSlot(s_VTable, c_SlotExecute, reinterpret_cast<void*>(&Detour_Execute))) {
-            return std::format("Could not patch PhysX's batch execute (error {}).", GetLastError());
+            const DWORD s_Error = GetLastError();
+            WriteSlot(s_VTable, c_SlotRelease, g_OriginalRelease);
+            return std::format("Could not patch PhysX's batch execute (error {}).", s_Error);
         }
 
         g_VTable = s_VTable;
@@ -214,6 +264,7 @@ namespace TouchBufferFix {
             std::scoped_lock s_Lock(g_Mutex);
 
             if (g_VTable && WriteSlot(g_VTable, c_SlotExecute, g_OriginalExecute)) {
+                WriteSlot(g_VTable, c_SlotRelease, g_OriginalRelease);
                 g_VTable = nullptr;
                 s_Restored = true;
             }
@@ -237,10 +288,6 @@ namespace TouchBufferFix {
 
     void SetEnabled(bool p_Enabled) {
         g_Enabled = p_Enabled;
-    }
-
-    bool IsEnabled() {
-        return g_Enabled;
     }
 
     uint32_t BatchesFixed() {

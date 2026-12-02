@@ -11,7 +11,21 @@ endif ()
 
 project(ManyTargetsFix CXX)
 
-set(ZHMMODSDK_VER "v4.1.1")
+foreach (HM3_SHARED_CANDIDATE "${CMAKE_SOURCE_DIR}/shared" "${CMAKE_SOURCE_DIR}/../shared" "${CMAKE_SOURCE_DIR}/../../shared")
+    if (EXISTS "${HM3_SHARED_CANDIDATE}/Shared.cmake")
+        include("${HM3_SHARED_CANDIDATE}/Shared.cmake")
+        break()
+    endif ()
+endforeach ()
+
+foreach (MODUI_CANDIDATE "${CMAKE_SOURCE_DIR}/ModUi" "${CMAKE_SOURCE_DIR}/../shared/ModUi" "${CMAKE_SOURCE_DIR}/../../shared/ModUi")
+    if (EXISTS "${MODUI_CANDIDATE}/ModUi.cmake")
+        include("${MODUI_CANDIDATE}/ModUi.cmake")
+        break()
+    endif ()
+endforeach ()
+
+set(ZHMMODSDK_VER "v4.2.1")
 include(cmake/setup-zhmmodsdk.cmake)
 
 set(CMAKE_CXX_STANDARD 23)
@@ -19,12 +33,18 @@ set(CMAKE_CXX_STANDARD 23)
 add_library(ManyTargetsFix SHARED
     src/ManyTargetsFix.cpp
     src/ManyTargetsFix.h
-    src/GameCode.cpp
-    src/GameCode.h
+    ${HM3_SHARED_DIR}/GameCode/GameCode.cpp
+    ${HM3_SHARED_DIR}/GameCode/GameCode.h
+    ${HM3_SHARED_DIR}/GameCode/GameCodeHooks.cpp
+    ${HM3_SHARED_DIR}/GameCode/CodeMemory.cpp
+    ${HM3_SHARED_DIR}/GameCode/CodeMemory.h
+    src/TestedVersion.h
     src/TouchBufferFix.cpp
     src/TouchBufferFix.h
     src/TrackerRays.cpp
     src/TrackerRays.h
+    src/TrackerLayout.cpp
+    src/TrackerLayout.h
     src/InstinctGlow.cpp
     src/InstinctGlow.h
     src/GlowState.h
@@ -34,6 +54,9 @@ add_library(ManyTargetsFix SHARED
     src/GlowSpeedups.h
 )
 
+target_use_shared(ManyTargetsFix GameCode)
+
+target_use_modui(ManyTargetsFix)
 set_target_properties(ManyTargetsFix PROPERTIES COMPILE_FLAGS "/utf-8")
 target_link_options(ManyTargetsFix PRIVATE "/PDBALTPATH:%_PDB%")
 
@@ -46,6 +69,7 @@ target_link_libraries(ManyTargetsFix
     Microsoft::DirectX-Headers
     implot
     minhook::minhook
+    version
 )
 
 install(TARGETS ManyTargetsFix

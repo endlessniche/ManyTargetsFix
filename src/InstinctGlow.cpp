@@ -1,5 +1,6 @@
 #include "InstinctGlow.h"
 #include "GameCode.h"
+#include "TestedVersion.h"
 #include "GlowGroups.h"
 #include "GlowSpeedups.h"
 #include "GlowState.h"
@@ -105,12 +106,12 @@ namespace InstinctGlow {
         uint8_t* g_Region = nullptr;
         uint8_t* g_Pool = nullptr;
         uint8_t* g_Stub = nullptr;
-        uint8_t* g_LimitImmediate = nullptr;
         std::vector<GameCode::Patch> g_Patches;
         uint32_t g_SpeedupsFound = 0;
 
         SRWLOCK g_Lock = SRWLOCK_INIT;
         bool g_Patched = false;
+        thread_local bool t_InNode = false;
 
         void FreeMemory() {
             if (g_Stub) {
@@ -135,20 +136,31 @@ namespace InstinctGlow {
             uint64_t p_9, uint64_t p_10, uint64_t p_11, uint64_t p_12
         ) {
             GameCode::CallGuard s_Guard(g_Calls);
-            AcquireSRWLockShared(&g_Lock);
+
+            if (t_InNode) {
+                g_NodeOriginal(p_1, p_2, p_3, p_4, p_5, p_6, p_7, p_8, p_9, p_10, p_11, p_12);
+                return;
+            }
+
+            t_InNode = true;
+            AcquireSRWLockExclusive(&g_Lock);
 
             Speedups::BeginNodeCall();
-            g_LastGlowing = 0;
             g_NodeThread = GetCurrentThreadId();
             g_NodeOriginal(p_1, p_2, p_3, p_4, p_5, p_6, p_7, p_8, p_9, p_10, p_11, p_12);
             g_NodeThread = 0;
             Speedups::EndNodeCall();
 
-            ReleaseSRWLockShared(&g_Lock);
+            ReleaseSRWLockExclusive(&g_Lock);
+            t_InNode = false;
         }
 
-        void WriteLimit(uint32_t p_Limit) {
-            GameCode::WriteCode(g_LimitImmediate, reinterpret_cast<const uint8_t*>(&p_Limit), sizeof(p_Limit));
+        void KeepLoaded() {
+            HMODULE s_Module = nullptr;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&Uninstall), &s_Module
+            );
         }
 
         bool ReadTwoBitTypes(const uint8_t* p_Budget) {
@@ -197,7 +209,7 @@ namespace InstinctGlow {
                 int32_t s_Displacement;
 
                 if (!GameCode::Displacement(p + c_LeaSize, s_List + (s_Field - c_ListBase), s_Displacement)) {
-                    return "The glow list could not be placed close enough to the game's code.";
+                    return GameCode::NoMemoryNear("the glow list");
                 }
 
                 GameCode::Patch s_Patch;
@@ -211,7 +223,9 @@ namespace InstinctGlow {
             }
 
             if (s_Found != c_ListLeaCount) {
-                return GameCode::Mismatch(std::format("The glow list's code ({} of {} references found)", s_Found, c_ListLeaCount));
+                return GameCode::Mismatch(
+                    "The glow list's code", std::format("{} of {} references found", s_Found, c_ListLeaCount)
+                );
             }
 
             return {};
@@ -228,7 +242,7 @@ namespace InstinctGlow {
             int32_t s_Displacement;
 
             if (!GameCode::Displacement(s_Stores + 7, g_Region, s_Displacement)) {
-                return "The glow list could not be placed close enough to the game's code.";
+                return GameCode::NoMemoryNear("the glow list");
             }
 
             GameCode::Patch s_Patch;
@@ -243,7 +257,12 @@ namespace InstinctGlow {
             s_Patch.Patched.resize(sizeof(c_StoreBlock), 0x90);
             g_Patches.push_back(std::move(s_Patch));
 
-            g_LimitImmediate = const_cast<uint8_t*>(s_Limit) + 1;
+            GameCode::Patch s_LimitPatch;
+            s_LimitPatch.Address = const_cast<uint8_t*>(s_Limit) + 1;
+            s_LimitPatch.Original.assign(s_LimitPatch.Address, s_LimitPatch.Address + sizeof(c_GameLimit));
+            s_LimitPatch.Patched.resize(sizeof(c_MaxLimit));
+            memcpy(s_LimitPatch.Patched.data(), &c_MaxLimit, sizeof(c_MaxLimit));
+            g_Patches.push_back(std::move(s_LimitPatch));
             return {};
         }
 
@@ -258,7 +277,7 @@ namespace InstinctGlow {
             int32_t s_Displacement;
 
             if (!GameCode::Displacement(s_PoolBlock + 7, g_Region + c_PoolPointerOffset, s_Displacement)) {
-                return "The glow pool could not be placed close enough to the game's code.";
+                return GameCode::NoMemoryNear("the glow pool");
             }
 
             GameCode::Patch s_Pool;
@@ -305,7 +324,7 @@ namespace InstinctGlow {
 
             if (!GameCode::Displacement(g_Stub + s_Code.size() + sizeof(s_Back), s_Budget + c_BudgetBlockPatched, s_Back) ||
                 !GameCode::Displacement(s_Budget + 5, g_Stub, s_Into)) {
-                return "The glow ID budget could not be reached from memory close to the game's code.";
+                return GameCode::NoMemoryNear("the glow ID budget");
             }
 
             s_Code.resize(s_Code.size() + sizeof(s_Back));
@@ -346,11 +365,13 @@ namespace InstinctGlow {
         std::string AllocateMemory(const uint8_t* p_Node) {
             g_Region = GameCode::AllocateNear(p_Node, c_RegionSize);
             g_Stub = GameCode::AllocateNear(p_Node, c_StubSize);
-            g_Pool = static_cast<uint8_t*>(VirtualAlloc(nullptr, c_MaxLinks * c_LinkSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+            g_Pool = static_cast<uint8_t*>(
+                VirtualAlloc(nullptr, c_MaxLinks * c_LinkSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)
+            );
 
             if (!g_Region || !g_Stub || !g_Pool) {
                 FreeMemory();
-                return "No memory was free close enough to the game's code for the glow list.";
+                return GameCode::NoMemoryNear("the glow list");
             }
 
             g_List = reinterpret_cast<Entry*>(g_Region + c_ListOffsetInRegion);
@@ -391,7 +412,7 @@ namespace InstinctGlow {
 
         if (std::string s_Error = GameCode::Hook(
             s_Target, reinterpret_cast<void*>(&Detour_Node), reinterpret_cast<void**>(&g_NodeOriginal),
-            "The Instinct glow code"
+            "The Instinct glow code", GameCode::NoMemory::AskRestart
         ); !s_Error.empty()) {
             FreeMemory();
             return s_Error;
@@ -408,15 +429,16 @@ namespace InstinctGlow {
         }
 
         AcquireSRWLockExclusive(&g_Lock);
-        g_Active = false;
 
-        if (g_Patched) {
-            GameCode::ApplyPatches(g_Patches, false);
-            WriteLimit(c_GameLimit);
-            g_Patched = false;
-            g_Limit = c_GameLimit;
+        if (g_Patched && !GameCode::ApplyPatches(g_Patches, false)) {
+            ReleaseSRWLockExclusive(&g_Lock);
+            KeepLoaded();
+            return;
         }
 
+        g_Active = false;
+        g_Patched = false;
+        g_Limit = c_GameLimit;
         ReleaseSRWLockExclusive(&g_Lock);
 
         GameCode::Unhook({g_Node, Speedups::LookupTarget()}, g_Calls);
@@ -438,23 +460,17 @@ namespace InstinctGlow {
 
         AcquireSRWLockExclusive(&g_Lock);
 
-        if (p_Enabled != g_Patched) {
-            GameCode::ApplyPatches(g_Patches, p_Enabled);
+        if (p_Enabled != g_Patched && GameCode::ApplyPatches(g_Patches, p_Enabled)) {
             g_Patched = p_Enabled;
         }
 
-        g_Limit = p_Enabled ? c_MaxLimit : c_GameLimit;
-        WriteLimit(g_Limit);
-        g_Active = p_Enabled;
+        g_Limit = g_Patched ? c_MaxLimit : c_GameLimit;
+        g_Active = g_Patched;
         ReleaseSRWLockExclusive(&g_Lock);
 
         if (!p_Enabled) {
             g_LastGlowing = 0;
         }
-    }
-
-    bool IsEnabled() {
-        return g_Active;
     }
 
     uint32_t LastGlowing() {

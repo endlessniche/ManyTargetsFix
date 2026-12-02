@@ -9,7 +9,6 @@ namespace InstinctGlow {
     bool IsInstalled();
 
     void SetEnabled(bool p_Enabled);
-    bool IsEnabled();
 
     uint32_t LastGlowing();
     uint32_t SpeedupsFound();

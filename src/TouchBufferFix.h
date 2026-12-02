@@ -9,7 +9,6 @@ namespace TouchBufferFix {
     bool IsInstalled();
 
     void SetEnabled(bool p_Enabled);
-    bool IsEnabled();
 
     uint32_t BatchesFixed();
 }

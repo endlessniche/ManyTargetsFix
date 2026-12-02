@@ -1,7 +1,10 @@
 #include "ManyTargetsFix.h"
+#include "GameCode.h"
+#include "TestedVersion.h"
 #include "InstinctGlow.h"
 #include "TouchBufferFix.h"
 #include "TrackerRays.h"
+#include "ModUi.h"
 
 #include <Logging.h>
 #include <IconsMaterialDesign.h>
@@ -10,39 +13,55 @@
 #include <ranges>
 
 namespace {
+    constexpr std::string_view c_Version = "1.0.1";
+
     std::string GhostBulletDetails() {
-        return std::format("Raycast batches using a full-size buffer: {}", TouchBufferFix::BatchesFixed());
+        return std::format("{} raycast batches with a full-size touch buffer", TouchBufferFix::BatchesFixed());
     }
 
-    std::string RaySkipDetails() {
+    std::string OptimizationDetails() {
         return std::format(
-            "Last frame: skipped {} of {} living targets", TrackerRays::LastSkipped(), TrackerRays::LastTargets()
+            "{} of {} target checks skipped last frame", TrackerRays::LastSkipped(), TrackerRays::LastTargets()
         );
     }
 
     std::string InstinctDetails() {
+        const uint32_t s_Glowing = InstinctGlow::LastGlowing();
+        const std::string s_Shown = s_Glowing > 0
+            ? std::format("{} outlined last time", s_Glowing)
+            : std::string("nothing outlined yet");
         return std::format(
-            "Glowing last frame: {}. Speedups found: {} of {}", InstinctGlow::LastGlowing(), InstinctGlow::SpeedupsFound(),
-            InstinctGlow::SpeedupsTotal()
+            "{}, {} of {} speedups found", s_Shown, InstinctGlow::SpeedupsFound(), InstinctGlow::SpeedupsTotal()
+        );
+    }
+
+    std::string InstinctWarning() {
+        if (InstinctGlow::SpeedupsFound() >= InstinctGlow::SpeedupsTotal()) {
+            return {};
+        }
+
+        return std::format(
+            "Running slower: {} of {} speedups found.", InstinctGlow::SpeedupsFound(), InstinctGlow::SpeedupsTotal()
         );
     }
 }
 
-void ManyTargetsFix::OnEngineInitialized() {
+void ManyTargetsFix::Init() {
+    ModUi::Init();
+
     m_Parts[0] = {
         "ghost_bullet_fix", "Fix ghost bullets", &TouchBufferFix::Install, &TouchBufferFix::Uninstall,
-        &TouchBufferFix::IsInstalled, &TouchBufferFix::SetEnabled, &TouchBufferFix::IsEnabled, &GhostBulletDetails
+        &TouchBufferFix::IsInstalled, &TouchBufferFix::SetEnabled, &GhostBulletDetails
     };
 
     m_Parts[1] = {
-        "skip_rays", "Skip target visibility rays that can't change anything", &TrackerRays::Install,
-        &TrackerRays::Uninstall, &TrackerRays::IsInstalled, &TrackerRays::SetEnabled, &TrackerRays::IsEnabled,
-        &RaySkipDetails
+        "skip_rays", "Optimizations for many targets", &TrackerRays::Install, &TrackerRays::Uninstall,
+        &TrackerRays::IsInstalled, &TrackerRays::SetEnabled, &OptimizationDetails
     };
 
     m_Parts[2] = {
-        "instinct_all_targets", "Show every target in Instinct", &InstinctGlow::Install, &InstinctGlow::Uninstall,
-        &InstinctGlow::IsInstalled, &InstinctGlow::SetEnabled, &InstinctGlow::IsEnabled, &InstinctDetails
+        "instinct_all_targets", "Fix Instinct showing all targets", &InstinctGlow::Install, &InstinctGlow::Uninstall,
+        &InstinctGlow::IsInstalled, &InstinctGlow::SetEnabled, &InstinctDetails, &InstinctWarning
     };
 
     for (Part& s_Part : m_Parts) {
@@ -59,56 +78,71 @@ ManyTargetsFix::~ManyTargetsFix() {
 }
 
 void ManyTargetsFix::SetPartEnabled(Part& p_Part, bool p_Enabled) {
+    p_Part.Wanted = p_Enabled;
+    p_Part.Problem.clear();
+
     if (p_Enabled && !p_Part.IsInstalled()) {
-        if (const std::string s_Error = p_Part.Install(); !s_Error.empty()) {
-            p_Part.Status = "Not active: " + s_Error;
-            Logger::Warn("ManyTargetsFix: {}: {}", p_Part.Label, p_Part.Status);
+        if (std::string s_Error = p_Part.Install(); !s_Error.empty()) {
+            p_Part.Problem = std::move(s_Error);
+            Logger::Warn("ManyTargetsFix {}: {}: not loaded: {}", c_Version, p_Part.Label, p_Part.Problem);
             return;
         }
     }
 
     p_Part.SetEnabled(p_Enabled);
-    p_Part.Status = p_Enabled ? "Active." : "Off.";
-    Logger::Info("ManyTargetsFix: {}: {}", p_Part.Label, p_Part.Status);
+    Logger::Info("ManyTargetsFix {}: {}: {}", c_Version, p_Part.Label, p_Enabled ? "on" : "off");
+
+    if (p_Enabled && p_Part.Warning) {
+        if (const std::string s_Warning = p_Part.Warning(); !s_Warning.empty()) {
+            Logger::Warn("ManyTargetsFix {}: {}: {}", c_Version, p_Part.Label, s_Warning);
+        }
+    }
 }
 
 void ManyTargetsFix::OnDrawMenu() {
-    if (ImGui::Button(ICON_MD_GPS_FIXED " MANY TARGETS FIX")) {
-        m_ShowWindow = !m_ShowWindow;
-    }
+    ModUi::MenuButton(ICON_MD_GPS_FIXED, "Many Targets Fix", m_ShowWindow);
 }
 
 void ManyTargetsFix::DrawPart(Part& p_Part) {
-    bool s_Enabled = p_Part.IsEnabled();
+    bool s_Wanted = p_Part.Wanted;
 
-    if (ImGui::Checkbox(p_Part.Label, &s_Enabled)) {
-        SetPartEnabled(p_Part, s_Enabled);
-        SetSettingBool("general", ZString(std::string_view(p_Part.Setting)), s_Enabled);
+    if (ModUi::Switch(*this, p_Part.Setting, p_Part.Label, s_Wanted)) {
+        SetPartEnabled(p_Part, s_Wanted);
     }
 
-    ImGui::TextDisabled("%s", p_Part.Status.c_str());
-
-    if (p_Part.IsEnabled()) {
-        ImGui::TextDisabled("%s", p_Part.Details().c_str());
+    if (!p_Part.Problem.empty()) {
+        ModUi::Problem(ModUi::NotLoaded(p_Part.Problem));
+    }
+    else if (p_Part.Wanted && p_Part.Warning) {
+        if (const std::string s_Warning = p_Part.Warning(); !s_Warning.empty()) {
+            ModUi::Problem(s_Warning);
+        }
     }
 }
 
-void ManyTargetsFix::OnDrawUI(bool p_HasFocus) {
-    if (!m_ShowWindow) {
+void ManyTargetsFix::DrawDebugInfo() {
+    if (!ModUi::BeginDebugInfo("Many Targets Fix", c_Version, GameCode::c_GameVersion)) {
         return;
     }
 
-    if (ImGui::Begin(ICON_MD_GPS_FIXED " Many Targets Fix", &m_ShowWindow, ImGuiWindowFlags_AlwaysAutoResize)) {
-        for (size_t i = 0; i < std::size(m_Parts); ++i) {
-            if (i > 0) {
-                ImGui::Separator();
-            }
-
-            DrawPart(m_Parts[i]);
-        }
+    for (Part& s_Part : m_Parts) {
+        const std::string s_State = !s_Part.Problem.empty() ? std::string("not loaded")
+            : !s_Part.Wanted ? std::string("off")
+            : s_Part.Details();
+        ModUi::DebugLine(std::format("{}: {}", s_Part.Label, s_State));
     }
 
-    ImGui::End();
+    ModUi::EndDebugInfo();
+}
+
+void ManyTargetsFix::OnDrawUI(bool p_HasFocus) {
+    if (ModUi::Window s_Window {ICON_MD_GPS_FIXED, "Many Targets Fix", m_ShowWindow}) {
+        for (Part& s_Part : m_Parts) {
+            DrawPart(s_Part);
+        }
+
+        DrawDebugInfo();
+    }
 }
 
 DECLARE_ZHM_PLUGIN(ManyTargetsFix);

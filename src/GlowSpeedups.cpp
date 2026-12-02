@@ -302,8 +302,12 @@ namespace InstinctGlow::Speedups {
 
                 if (p_Address - s_Base < c_HeapChunkSize) {
                     const auto s_Resource = GameCode::Read<uint64_t>(s_Entry);
-                    const auto* s_Vtable = reinterpret_cast<const uint8_t*>(GameCode::Read<uint64_t>(reinterpret_cast<const uint8_t*>(s_Resource)));
-                    const auto s_GpuAddress = reinterpret_cast<GpuAddressFn>(GameCode::Read<uint64_t>(s_Vtable + c_GpuAddressSlot));
+                    const auto* s_Vtable = reinterpret_cast<const uint8_t*>(
+                        GameCode::Read<uint64_t>(reinterpret_cast<const uint8_t*>(s_Resource))
+                    );
+                    const auto s_GpuAddress = reinterpret_cast<GpuAddressFn>(
+                        GameCode::Read<uint64_t>(s_Vtable + c_GpuAddressSlot)
+                    );
                     const uint64_t s_Gpu = s_GpuAddress(s_Resource);
 
                     g_HeapCache[g_HeapNext] = {p_Manager, s_Base, s_Gpu, g_NodeCall};
@@ -559,7 +563,10 @@ namespace InstinctGlow::Speedups {
 
         auto* s_Target = const_cast<uint8_t*>(s_Lookup);
 
-        if (!GameCode::Hook(s_Target, reinterpret_cast<void*>(&Detour_Lookup), reinterpret_cast<void**>(&g_LookupOriginal), "The GPU address lookup").empty()) {
+        if (!GameCode::Hook(
+            s_Target, reinterpret_cast<void*>(&Detour_Lookup), reinterpret_cast<void**>(&g_LookupOriginal),
+            "The GPU address lookup", GameCode::NoMemory::AskRestart
+        ).empty()) {
             return false;
         }
 

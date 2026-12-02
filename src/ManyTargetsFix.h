@@ -6,7 +6,7 @@
 
 class ManyTargetsFix : public IPluginInterface {
 public:
-    void OnEngineInitialized() override;
+    void Init() override;
     ~ManyTargetsFix() override;
     void OnDrawMenu() override;
     void OnDrawUI(bool p_HasFocus) override;
@@ -19,13 +19,15 @@ private:
         void (*Uninstall)() = nullptr;
         bool (*IsInstalled)() = nullptr;
         void (*SetEnabled)(bool) = nullptr;
-        bool (*IsEnabled)() = nullptr;
         std::string (*Details)() = nullptr;
-        std::string Status = "Off.";
+        std::string (*Warning)() = nullptr;
+        bool Wanted = false;
+        std::string Problem;
     };
 
     void SetPartEnabled(Part& p_Part, bool p_Enabled);
     void DrawPart(Part& p_Part);
+    void DrawDebugInfo();
 
 private:
     bool m_ShowWindow = false;

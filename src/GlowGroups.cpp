@@ -170,7 +170,10 @@ namespace InstinctGlow {
             s_Kept = p_Count;
         }
 
-        g_LastGlowing = s_Count;
+        if (s_Count > 0) {
+            g_LastGlowing = s_Count;
+        }
+
         return s_Kept;
     }
 }
